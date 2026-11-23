@@ -51,6 +51,9 @@ class JSONLoader:
             "name": recipe['name'],
             "prep_time": recipe['cooktime_minutes'],
             "cuisine": recipe['cuisine'],
+            "meal_types": recipe.get('meal_types', []),
+            "allergens": recipe.get('allergens', []),
+            "dietary_preferences": recipe.get('dietary_tags', recipe.get('dietary_preferences', [])),
             # "instructions": recipe['instructions']
         }
 

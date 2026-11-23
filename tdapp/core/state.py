@@ -6,7 +6,29 @@ from langgraph.graph import MessagesState
 
 # Define a reusable Literal type for clean code
 StoreCategory = Literal["produce", "dairy", "bakery", "meat", "pantry", "frozen", "seafood"]
+MealType = Literal[
+    "main_course",
+    "appetizer",
+    "side_dish",
+    "soup_stew",
+    "salad",
+    "dessert",
+    "snack",
+    "beverage",
+    "sauce_condiment",
+    "breakfast",
+    "brunch",
+    "lunch",
+    "dinner",
+    # "finger_food",
+    # "street_food",
+    # "holiday",
+    # "fusion",
+    "other"
+]
+DietaryPreference = Literal["vegetarian", "vegan", "gluten_free", "dairy_free", "nut_free", "paleo", "keto", "halal", "kosher"]
 RecipeChannel = Literal['rag', 'web']
+RoutingCategory = Literal["recipe_lookup", "culinary_assistance", "out_of_scope"]
 
 class UserRecipeIntent(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -15,6 +37,9 @@ class UserRecipeIntent(BaseModel):
     cuisine: Optional[str] = Field(..., description="The regional or cultural style of the cooking (e.g., Italian, Mexican).")
     user_ingredients: Optional[List[str]] = Field(..., description="List of ingredients explicitly mentioned as available.")
     recipe_name: Optional[str] = Field(..., description="The specific name of the dish or recipe.")
+    meal_types: List[MealType] = Field(..., description="The type of the meal or recipe.")
+    allergens: Optional[List[str]] = Field(..., description="List of allergens to avoid in the recipe.")
+    dietary_preferences: List[DietaryPreference] = Field(..., description="List of dietary preferences to consider in the recipe.")
     serving_size: Optional[int] = Field(..., description="The number of people the recipe serves or portion size.")
     category: List[StoreCategory] = Field(
         ..., 
@@ -63,7 +88,7 @@ class RecipeContext(BaseModel):
 
 class WorkflowState(TypedDict):
     messages_state: MessagesState=Field(description="List of chat messages exchanged in the workflow")
-    is_recipe_needed: bool=Field(description="Indicates whether the last message from user is related to a recipe")
+    routing_category: RoutingCategory=Field(description="Category of the last user request")
     is_human_agent_needed: bool=Field(description="Indicates whether the last message from user is related to a human agent")
     userRecipeIntent: UserRecipeIntent=Field(description="The intent of the user based on their input")
     recipe_items: List[str]=Field(description="List of recipe items generated based on user intent and shrinkage adjustments")

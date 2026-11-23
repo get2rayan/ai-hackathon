@@ -33,17 +33,22 @@ class RecipeHandler:
         pass
 
     
-    def retrieve_recipe_context(self, query: str)->dict:
+    def retrieve_recipe_context(
+        self,
+        query: str,
+        user_recipe_intent: UserRecipeIntent | None = None,
+    ) -> dict:
         """Retrieve relevant recipe context based on the user's query.
 
         Args:
             query (str): The user's query for recipe context.
+            user_recipe_intent (UserRecipeIntent | None): Structured filters for recipe retrieval.
 
         Returns:
             dict: Retrieved context from the RAG handler.
         """
         print(f"\nTOOL CALL: Retrieving recipe context for query: {query}")
-        return self.rag_handler.retrieve_context(query)
+        return self.rag_handler.retrieve_context(query, user_recipe_intent)
     
 
     def get_promo_items(self, userRecipeIntent: UserRecipeIntent)->list:
@@ -99,17 +104,23 @@ class RecipeHandler:
             as a bracket tag for citation. (e.g. [1] or [2])."
 
         userRecipeIntent: UserRecipeIntent = state.get('userRecipeIntent')
-        
-        if(userRecipeIntent):
-            recipe_name = userRecipeIntent.recipe_name
-            serving_size = userRecipeIntent.serving_size
-            cuisine = userRecipeIntent.cuisine
-        else:
-            recipe_name = None
-            serving_size = None
-            cuisine = None
 
-        recipe_ingredients = ', '.join(state.get('recipe_items', []))
+        def retrieve_recipe_context_tool(query: str) -> dict:
+            """Retrieve recipes using the current user's metadata preferences."""
+            return self.retrieve_recipe_context(query, userRecipeIntent)
+
+        recipe_name = userRecipeIntent.recipe_name if userRecipeIntent else None
+        cuisine = userRecipeIntent.cuisine if userRecipeIntent else None
+        serving_size = userRecipeIntent.serving_size if userRecipeIntent else None
+        meal_types = userRecipeIntent.meal_types if userRecipeIntent else []
+        allergens = (userRecipeIntent.allergens or []) if userRecipeIntent else []
+        dietary_preferences = userRecipeIntent.dietary_preferences if userRecipeIntent else []
+        available_ingredients = list(
+            (userRecipeIntent.user_ingredients or []) if userRecipeIntent else []
+        )
+        available_ingredients.extend(state.get('recipe_items') or [])
+        available_ingredients = list(dict.fromkeys(available_ingredients))
+        recipe_ingredients = ', '.join(available_ingredients)
         latest_user_request = next(
             (
                 message.content
@@ -119,27 +130,34 @@ class RecipeHandler:
             "",
         )
 
-        print(f"\nrecipe_name : {recipe_name} | cuisine: {cuisine} | recipe_ingredients: {recipe_ingredients} | serving_size: {serving_size}")
-        if(recipe_name and serving_size and recipe_ingredients):
-            user_prompt_message = f"User wants to make {recipe_name} for {serving_size} people and they have {recipe_ingredients}"
-        elif (recipe_name and serving_size):
-            user_prompt_message = f"User wants to make {recipe_name} for {serving_size} people"
-        elif (recipe_name and recipe_ingredients):
-            user_prompt_message = f"User wants to make {recipe_name} and they have {recipe_ingredients}"        
-        elif (cuisine and recipe_ingredients):
-            user_prompt_message = f"User wants to make {cuisine} dish and they have {recipe_ingredients}"
-        elif (cuisine and serving_size):
-            user_prompt_message = f"User wants to make {cuisine} dish for {serving_size} people"
-        elif (serving_size and recipe_ingredients):
-            user_prompt_message = f"User has {recipe_ingredients} and they need to prepare a dish for {serving_size} people"
-        elif (recipe_name):
-            user_prompt_message = f"User wants a recipe for {recipe_name}"
-        elif (serving_size):
-            user_prompt_message = f"User wants a recipe to make a dish for {serving_size} people"
-        elif (cuisine):
-            user_prompt_message = f"User wants a recipe to make {cuisine} dish"
-        elif (recipe_ingredients):
-            user_prompt_message=f"User wants a recipe that can be made using most of the following ingredients: {recipe_ingredients}"
+        prompt_constraints = []
+        if recipe_name:
+            prompt_constraints.append(f"the recipe is {recipe_name}")
+        if cuisine:
+            prompt_constraints.append(f"the cuisine is {cuisine}")
+        if meal_types:
+            prompt_constraints.append(f"the meal type is {', '.join(meal_types)}")
+        if serving_size:
+            prompt_constraints.append(f"it serves {serving_size} people")
+        if recipe_ingredients:
+            prompt_constraints.append(
+                f"it uses available ingredients where suitable: {recipe_ingredients}"
+            )
+        if allergens:
+            prompt_constraints.append(f"it excludes these allergens: {', '.join(allergens)}")
+        if dietary_preferences:
+            prompt_constraints.append(
+                f"it meets these dietary preferences: {', '.join(dietary_preferences)}"
+            )
+
+        if prompt_constraints:
+            user_prompt_message = (
+                "Find a recipe satisfying the following requirements: "
+                + "; ".join(prompt_constraints)
+                + "."
+            )
+            if latest_user_request:
+                user_prompt_message += f" Original request: {latest_user_request}"
         else:
             user_prompt_message = f"Suggest a recipe based on this request: {latest_user_request}"
 
@@ -156,7 +174,7 @@ class RecipeHandler:
             name="recipe_agent",
             instructions=system_instruction,
             model=self.model,
-            tools=[function_tool(self.retrieve_recipe_context)],
+            tools=[function_tool(retrieve_recipe_context_tool)],
             output_type=AgentOutputSchema(
                 RecipeContext,
                 strict_json_schema=True,

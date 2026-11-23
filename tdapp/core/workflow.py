@@ -81,7 +81,7 @@ class Workflow():
     def check_user_intent(self, state: WorkflowState) -> dict:
         # Placeholder for checking user intent in the state
         user_intent = self.prompt_handler.GetUserIntent(state['messages_state']['messages'])
-        state['is_recipe_needed'] = user_intent['is_recipe_needed']
+        state['routing_category'] = user_intent['routing_category']
         # state['emotional_level'] = user_intent['emotional_level']
         state['is_human_agent_needed'] = user_intent['is_human_agent_needed']
         return state
@@ -112,7 +112,7 @@ class Workflow():
 
     
     def route_recipe_intent(self, state: WorkflowState) -> str:
-        return "get_promo_items" if state['is_recipe_needed'] else END
+        return "get_promo_items" if state['routing_category'] == "recipe_lookup" else END
 
     
     def get_promo_items(self, state: WorkflowState) -> dict:

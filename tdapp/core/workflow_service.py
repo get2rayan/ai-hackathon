@@ -50,7 +50,7 @@ async def invoke_workflow_turn(workflow_state: WorkflowState, config: dict, stre
 def format_workflow_reply(result: dict) -> str:
     """Convert workflow output into readable assistant reply text."""
     recipe_context = result.get("recipe_context")
-    if result.get("is_recipe_needed"):
+    if result.get("routing_category") == "recipe_lookup":
         if isinstance(recipe_context, str):
             return recipe_context
         recipes = getattr(recipe_context, "recipes", []) if recipe_context else []

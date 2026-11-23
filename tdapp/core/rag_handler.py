@@ -3,6 +3,7 @@ import os
 from langchain_openai import OpenAIEmbeddings
 from tdapp.data.document_loader import JSONLoader
 from langchain_core.documents import Document
+from tdapp.core.state import UserRecipeIntent
 
 index_path = "faiss_index"
 db: FAISS = None
@@ -23,16 +24,92 @@ class RAGHandler:
         docs:list[Document] = self.JsonLoader.get_json_data_as_semantic_text_document()
         return docs
     
-    def retrieve_context(self, query: str) -> list:
+    def retrieve_context(
+        self, query: str, user_recipe_intent: UserRecipeIntent | None = None
+    ) -> dict:
         if self.db is None:
             print("FAISS index is not loaded.")
-            return []
-        docs = self.db.similarity_search(query, k=1)
-        # return [{"text": doc.page_content, "metadata": doc.metadata} for doc in docs]
-        retrieved_doc = [{"text": doc.page_content, "metadata": doc.metadata} for doc in docs]
+            return {"retrieved_data": None}
+
+        has_filters = user_recipe_intent is not None and any(
+            (
+                user_recipe_intent.recipe_name,
+                user_recipe_intent.cuisine,
+                user_recipe_intent.meal_types,
+                user_recipe_intent.allergens,
+                user_recipe_intent.dietary_preferences,
+            )
+        )
+        search_limit = int(self.db.index.ntotal) if has_filters else 1
+        docs = self.db.similarity_search(query, k=search_limit)
+        if has_filters:
+            supported_meal_types = {
+                meal_type
+                for doc in docs
+                for meal_type in self._normalized_values(doc.metadata.get("meal_types"))
+            }
+            docs = [
+                doc for doc in docs
+                if self._matches_recipe_intent(
+                    doc.metadata, user_recipe_intent, supported_meal_types
+                )
+            ]
+
+        retrieved_doc = [
+            {"text": doc.page_content, "metadata": doc.metadata}
+            for doc in docs[:1]
+        ]
         print(f"\nRAG retrieved_data: \n{retrieved_doc}")
-        
+
         return {"retrieved_data": retrieved_doc[0] if retrieved_doc else None}
+
+    @staticmethod
+    def _matches_recipe_intent(
+        metadata: dict,
+        intent: UserRecipeIntent,
+        supported_meal_types: set[str],
+    ) -> bool:
+        recipe_name = intent.recipe_name
+        if recipe_name and (
+            str(metadata.get("name", "")).strip().casefold()
+            != recipe_name.strip().casefold()
+        ):
+            return False
+
+        cuisine = intent.cuisine
+        if cuisine and (
+            str(metadata.get("cuisine", "")).strip().casefold()
+            != cuisine.strip().casefold()
+        ):
+            return False
+
+        meal_types = RAGHandler._normalized_values(intent.meal_types)
+        meal_types.intersection_update(supported_meal_types)
+        if meal_types and not meal_types.intersection(
+            RAGHandler._normalized_values(metadata.get("meal_types"))
+        ):
+            return False
+
+        avoided_allergens = RAGHandler._normalized_values(intent.allergens)
+        if avoided_allergens.intersection(
+            RAGHandler._normalized_values(metadata.get("allergens"))
+        ):
+            return False
+
+        dietary_preferences = RAGHandler._normalized_values(intent.dietary_preferences)
+        if not dietary_preferences.issubset(
+            RAGHandler._normalized_values(metadata.get("dietary_preferences"))
+        ):
+            return False
+
+        return True
+
+    @staticmethod
+    def _normalized_values(value) -> set[str]:
+        if value is None:
+            return set()
+        values = value if isinstance(value, (list, tuple, set)) else [value]
+        return {str(item).strip().casefold() for item in values if item is not None}
             
 
     def save_vector_index(self):
@@ -49,6 +126,10 @@ class RAGHandler:
             except Exception as e:
                 print(f"Error loading FAISS index: {e}. Recreating the index...")
                 self.save_vector_index()
+            else:
+                if not self._index_has_recipe_metadata():
+                    print("FAISS index is missing recipe filter metadata. Rebuilding the index...")
+                    self.save_vector_index()
         else:
             print("\nFAISS index not found. Creating a new index...")
             self.save_vector_index()
@@ -56,6 +137,22 @@ class RAGHandler:
         if self.db is None:
             print("\nLoading FAISS from newly created index...")
             self.db =  FAISS.load_local(self.index_path, self.embeddings, allow_dangerous_deserialization=True)
+
+    def _index_has_recipe_metadata(self) -> bool:
+        required_fields = {
+            "name",
+            "cuisine",
+            "meal_types",
+            "allergens",
+            "dietary_preferences",
+        }
+        docstore = getattr(self.db, "docstore", None)
+        stored_documents = getattr(docstore, "_dict", {})
+        return bool(stored_documents) and all(
+            isinstance(document, Document)
+            and required_fields.issubset(document.metadata)
+            for document in stored_documents.values()
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import os
+from unittest import case
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 from langfuse import get_client
@@ -16,6 +17,32 @@ from langgraph.types import interrupt
 
 dotenv.load_dotenv(override=True)
 
+INTENT_CRITERIA = [
+    {
+        "value": "recipe_lookup",
+        "description": (
+            "User wants a new recipe recommendation based on a dish name, "
+            "cuisine, available ingredients, or meal/occasion idea."
+        ),
+    },
+    {
+        "value": "culinary_assistance",
+        "description": (
+            "User wants to modify a previously suggested recipe (servings, "
+            "spice level, ingredient swaps) OR asks a general cooking "
+            "technique, timing, or substitution question."
+        ),
+    },
+    {
+        "value": "out_of_scope",
+        "description": (
+            "Request is unrelated to recipes or cooking (e.g., store hours, "
+            "returns, billing, coding, general chit-chat)."
+        ),
+    }
+]
+
+CONFIDENCE_THRESHOLD = 0.6  # Threshold for determining if a recipe is needed based on probability         
 
 class PromptHandler():
 
@@ -55,13 +82,14 @@ class PromptHandler():
                 questions=[
                     {
                         "type": "predicate",
-                        "name": "is_recipe_needed",
-                        "instructions": "Is the user looking for a new recipe suggestion?"
-                    },
-                    {
-                        "type": "predicate",
                         "name": "is_human_agent_needed",
                         "instructions": "Is the user looking for a human agent assistance?"
+                    },
+                    {
+                        "type": "choice",
+                        "name": "routing_category",
+                        "instructions": "What is the category of the user's request?",
+                        "choices": INTENT_CRITERIA
                     },
                     {
                         "type": "choice",
@@ -76,11 +104,21 @@ class PromptHandler():
                     }
                 ]
             )
-            intent = {
-                "is_recipe_needed": decision.answers[0].probability > 0.6,
-                "is_human_agent_needed": decision.answers[1].probability > 0.5,
-                "emotional_level": decision.answers[2].choice or "Neutral",
-            }
+
+            answers_dict = {answer.name: answer for answer in decision.answers}
+            
+            if getattr(answers_dict["routing_category"], "type", None) != "refusal":
+                intent = {
+                    "routing_category": answers_dict["routing_category"].choice,
+                    "is_human_agent_needed": answers_dict["is_human_agent_needed"].probability > CONFIDENCE_THRESHOLD,
+                    "emotional_level": answers_dict["emotional_level"].choice or "Neutral",
+                }
+            else:
+                intent = {
+                    "routing_category": "out_of_scope",
+                    "is_human_agent_needed": answers_dict["is_human_agent_needed"].probability > CONFIDENCE_THRESHOLD,
+                    "emotional_level": answers_dict["emotional_level"].choice or "Neutral",
+                }
             generation.update(output=intent)
 
         print(f"\nDecision: {decision.answers} for user message: '{user_message}'")
@@ -107,24 +145,42 @@ class PromptHandler():
             if isinstance(msg, HumanMessage)
         ]
         print(f"\nUser messages: {user_messages}")
-        if state['is_recipe_needed']:
-            response = self.extractUserRecipeIntentFromMessages(user_messages)
-            state['userRecipeIntent'] = response
-            # state['userRecipeIntent'] = UserRecipeIntent.model_validate_json(response)
-        else:
-            response = self.generateSimpleChatResponse(user_messages)
-            # Append the assistant message to the messages 
-            state['messages_state']['messages'] = [*state['messages_state']['messages'], AIMessage(content=response.content)]
+
+        match state['routing_category']:
+            case "recipe_lookup":
+                response = self.extractUserRecipeIntentFromMessages(user_messages)
+                state['userRecipeIntent'] = response
+            case "culinary_assistance":
+                instruction = (
+                    "You are a helpful culinary assistant. Answer recipe and cooking questions "
+                    "directly, using prior conversation context when relevant. For requests to "
+                    "modify a suggested recipe, explain the changes and update quantities or "
+                    "steps when possible. For cooking techniques, timing, substitutions, or "
+                    "troubleshooting, give concise, practical guidance. Do not suggest a new "
+                    "recipe unless the user asks for one. Ask one focused clarifying question "
+                    "when essential details are missing."
+                )
+                response = self.generateSimpleChatResponse(
+                    instruction, state['messages_state']['messages']
+                )
+                # Append the assistant message to the messages
+                state['messages_state']['messages'] = [*state['messages_state']['messages'], AIMessage(content=response.content)]
+            case "out_of_scope":
+                instruction = "You are a helpful recipe assistant. Politely decline requests unrelated \
+                        to recipes and briefly say you can help with recipe suggestions."
+                response = self.generateSimpleChatResponse(
+                    instruction, [user_messages[-1]]
+                )
+                # Append the assistant message to the messages
+                state['messages_state']['messages'] = [*state['messages_state']['messages'], AIMessage(content=response.content)]
 
         print(f"\nAssistant response: {response}")
         return state
 
 
-    def generateSimpleChatResponse(self, messages: list[BaseMessage]) -> BaseMessage:
+    def generateSimpleChatResponse(self, instruction: str, messages: list[BaseMessage]) -> BaseMessage:
         # Placeholder for generating simple chat response
-        chat_prompt = "You are a helpful recipe assistant. Politely decline requests unrelated \
-                        to recipes and briefly say you can help with recipe suggestions."
-        input_messages = [SystemMessage(content=chat_prompt), messages[-1]]
+        input_messages = [SystemMessage(content=instruction), *messages]
         if self.stream_callback:
             response_parts = []
             for chunk in self.chatClient.stream(input=input_messages):
@@ -189,8 +245,15 @@ if __name__ == "__main__":
                     HumanMessage(content="I want to make an american dessert"),
                 ]
             ),
-            "is_recipe_needed": True
+            # "routing_category": "recipe_lookup"
         }
+    
+
+    # Example usage for GetUserIntent
+    # --------------------------------
+    response = prompt_instance.GetUserIntent(state["messages_state"]['messages'])
+    print(f"\nGet User Intent Response: {response}")
+
     
     # Example usage for handle_message
     # --------------------------------
