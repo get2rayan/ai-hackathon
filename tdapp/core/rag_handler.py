@@ -145,12 +145,15 @@ class RAGHandler:
             "meal_types",
             "allergens",
             "dietary_preferences",
+            "occasion_tags",
+            "corpus_schema_version",
         }
         docstore = getattr(self.db, "docstore", None)
         stored_documents = getattr(docstore, "_dict", {})
         return bool(stored_documents) and all(
             isinstance(document, Document)
             and required_fields.issubset(document.metadata)
+            and document.metadata["corpus_schema_version"] == 2
             for document in stored_documents.values()
         )
 

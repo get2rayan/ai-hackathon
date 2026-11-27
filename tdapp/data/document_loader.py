@@ -33,14 +33,22 @@ class JSONLoader:
         """Converts json data into semantic text in natural language"""
         name = recipe['name']
 
-        # 1. format ingredients
         formatted_ingredients = f"{name} is made of the following ingredients: " + ", ".join(recipe['ingredients'])
-
-        # 2. format nutrition info
+        preparation = f"Preparation instructions: {recipe['instructions']}"
         formatted_nutrition = f"{name} has the following nutrition : " + ", ".join(f"{k} is {v}" for k, v in recipe['nutrition'].items())
+        meal_types = ", ".join(recipe.get('meal_types', []))
+        dietary_preferences = ", ".join(
+            recipe.get('dietary_tags', recipe.get('dietary_preferences', []))
+        )
+        allergens = ", ".join(recipe.get('allergens', []))
 
-        # 3. combine all formatted parts into the final semantic text
-        semantic_text = f"{name} is a {recipe['cuisine']} dish with a cooktime of {recipe['cooktime_minutes']} minutes and yields {recipe['serving_size']} servings. {formatted_ingredients}. {formatted_nutrition}."
+        semantic_text = (
+            f"{name} is a {recipe['cuisine']} dish with a cooktime of "
+            f"{recipe['cooktime_minutes']} minutes and yields "
+            f"{recipe['serving_size']} servings. Meal types: {meal_types}. "
+            f"Dietary tags: {dietary_preferences}. Allergens: {allergens}. "
+            f"{formatted_ingredients}. {preparation}. {formatted_nutrition}."
+        )
         
         return semantic_text
 
@@ -54,6 +62,8 @@ class JSONLoader:
             "meal_types": recipe.get('meal_types', []),
             "allergens": recipe.get('allergens', []),
             "dietary_preferences": recipe.get('dietary_tags', recipe.get('dietary_preferences', [])),
+            "occasion_tags": recipe.get('occasion_tags', []),
+            "corpus_schema_version": 2,
             # "instructions": recipe['instructions']
         }
 

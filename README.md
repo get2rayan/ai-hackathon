@@ -17,6 +17,8 @@ LangGraph checkpoints are stored in PostgreSQL. The browser keeps a stable conve
 
 `RAGHandler` uses OpenAI `text-embedding-3-small` embeddings over `tdapp/data/recipes_dataset.json`. If `faiss_index/index.faiss` is missing, the index is built from the recipe data and saved locally. This requires a working OpenAI API key.
 
+For PostgreSQL-backed retrieval with SQL metadata filtering, `tdapp/core/rag_handler_pgvector.py` provides `PgVectorRAGHandler`. It uses `LANGGRAPH_POSTGRES_URI`, creates the `recipe.recipe_embeddings` table, and requires the PostgreSQL `vector` extension to be installed or permission to create it. The handler synchronizes changed recipes and retrieves by vector similarity after applying cuisine, meal type, recipe name, allergen exclusion, and dietary preference filters. It is an alternative implementation and is not wired into the workflow by default; switch the `RAGHandler` initialization in `RecipeHandler` to use it when ready.
+
 ## Requirements
 
 - Python 3.13 or newer
@@ -106,6 +108,18 @@ uv run python -m tdapp.core.workflow
 
 This uses a sample prompt and accepts subsequent prompts in the terminal. When an interrupt requests a human-agent response, the terminal flow prompts for one; the web flow currently uses the placeholder response described above.
 
+## Evaluate recipe RAG
+
+Run the RAGAS evaluation against the recipes in `tdapp/data/recipes_dataset.json`:
+
+```bash
+uv run python -m tdapp.evaluation.evaluate_recipes
+```
+
+The runner creates a recipe-specific question and reference for each record, retrieves matching context through the FAISS recipe retriever, generates a context-grounded answer, and scores context precision, context recall, faithfulness, and factual correctness. Per-record scores are written to `evaluation/results/recipes_ragas.csv`.
+
+The evaluation uses `OPENAI_API_KEY` for embeddings and `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL`, and `DEPLOYMENT_NAME` (or `RAGAS_MODEL`) for answer generation and LLM judging. Run a small sample first with `--limit 5`. The first run may rebuild the FAISS index so its documents include recipe instructions and metadata used in evaluation.
+
 ## Main modules
 
 - `tdapp/langserve_app.py`: standalone LangServe workflow API
@@ -116,6 +130,7 @@ This uses a sample prompt and accepts subsequent prompts in the terminal. When a
 - `tdapp/core/workflow.py`: LangGraph orchestration, PostgreSQL checkpointer setup, and terminal chat loop
 - `tdapp/core/recipe_handler.py`: store-product lookup and structured recipe generation
 - `tdapp/core/rag_handler.py`: FAISS index loading and recipe-context retrieval
+- `tdapp/evaluation/evaluate_recipes.py`: RAGAS evaluation runner for the recipe corpus
 - `tdapp/core/state.py`: intent, recipe, and workflow data models
 - `tdapp/functions/store_products.py`: combines store products with user ingredients
 - `tdapp/core/utils.py`: MySQL product query

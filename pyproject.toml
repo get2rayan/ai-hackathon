@@ -20,8 +20,10 @@ dependencies = [
     "openai-agents>=0.23.1",
     "openinference-instrumentation-openai-agents>=2.8.3",
     "pandas>=3.0.5",
+    "pgvector>=0.5.1",
     "psycopg[binary,pool]>=3.3.8",
     "python-dotenv>=1.2.3",
+    "ragas>=0.3.1,<0.4",
     "uvicorn[standard]>=0.30",
 ]
 

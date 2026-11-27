@@ -4,3 +4,4 @@ faiss_index
 .venv
 .env
 .claude
+.DS_Store
