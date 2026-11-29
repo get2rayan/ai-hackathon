@@ -1,4 +1,6 @@
 from langchain_community.vectorstores import FAISS
+"""FAISS-backed recipe retrieval used by the default recipe workflow."""
+
 import os
 from langchain_openai import OpenAIEmbeddings
 from tdapp.data.document_loader import JSONLoader
@@ -10,7 +12,7 @@ db: FAISS = None
 embeddings: OpenAIEmbeddings = OpenAIEmbeddings(model="text-embedding-3-small")
 
 
-class RAGHandler:
+class FaissRAGHandler:
     def __init__(self):
         self.index_path = index_path
         self.db = db
@@ -83,22 +85,22 @@ class RAGHandler:
         ):
             return False
 
-        meal_types = RAGHandler._normalized_values(intent.meal_types)
+        meal_types = FaissRAGHandler._normalized_values(intent.meal_types)
         meal_types.intersection_update(supported_meal_types)
         if meal_types and not meal_types.intersection(
-            RAGHandler._normalized_values(metadata.get("meal_types"))
+            FaissRAGHandler._normalized_values(metadata.get("meal_types"))
         ):
             return False
 
-        avoided_allergens = RAGHandler._normalized_values(intent.allergens)
+        avoided_allergens = FaissRAGHandler._normalized_values(intent.allergens)
         if avoided_allergens.intersection(
-            RAGHandler._normalized_values(metadata.get("allergens"))
+            FaissRAGHandler._normalized_values(metadata.get("allergens"))
         ):
             return False
 
-        dietary_preferences = RAGHandler._normalized_values(intent.dietary_preferences)
+        dietary_preferences = FaissRAGHandler._normalized_values(intent.dietary_preferences)
         if not dietary_preferences.issubset(
-            RAGHandler._normalized_values(metadata.get("dietary_preferences"))
+            FaissRAGHandler._normalized_values(metadata.get("dietary_preferences"))
         ):
             return False
 
@@ -159,7 +161,7 @@ class RAGHandler:
 
 
 if __name__ == "__main__":
-    rag_handler = RAGHandler()
+    rag_handler = FaissRAGHandler()
     # Example usage of the retrieve method
     # query = "I want to prepare an indian dish made of rice and chicken"
     query = "I want to make biryani and I have 'chicken', 'rice', 'mango', 'apple', 'shrimp', 'avocado'"

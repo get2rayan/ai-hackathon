@@ -129,7 +129,8 @@ The evaluation uses `OPENAI_API_KEY` for embeddings and `OPENROUTER_API_KEY`, `O
 - `tdapp/core/prompt_handler.py`: intent detection, structured extraction, and chat responses
 - `tdapp/core/workflow.py`: LangGraph orchestration, PostgreSQL checkpointer setup, and terminal chat loop
 - `tdapp/core/recipe_handler.py`: store-product lookup and structured recipe generation
-- `tdapp/core/rag_handler.py`: FAISS index loading and recipe-context retrieval
+- `tdapp/core/rag_handler_faiss.py`: FAISS index loading and recipe-context retrieval
+- `tdapp/core/rag_handler_pgvector.py`: postgres PgVector based recipe vector and recipe-context retrieval
 - `tdapp/evaluation/evaluate_recipes.py`: RAGAS evaluation runner for the recipe corpus
 - `tdapp/core/state.py`: intent, recipe, and workflow data models
 - `tdapp/functions/store_products.py`: combines store products with user ingredients

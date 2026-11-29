@@ -5,7 +5,9 @@ import mlflow
 dotenv.load_dotenv(override=True)
 from pathlib import Path
 from tdapp.core.state import RecipeContext, UserRecipeIntent
-from tdapp.core.rag_handler import RAGHandler
+# Keep the workflow on FAISS; the pgvector retriever remains an optional alternative.
+from tdapp.core.rag_handler_faiss import FaissRAGHandler
+from tdapp.core.rag_handler_pgvector import PgVectorRAGHandler
 try:
     from .state import WorkflowState
 except ImportError:
@@ -29,7 +31,9 @@ class RecipeHandler:
     def __init__(self, stream_callback=None) -> None:
         self.stream_callback = stream_callback
         self.model = os.getenv("DEPLOYMENT_NAME")
-        self.rag_handler = RAGHandler()
+        # Initialize the RAG handler; you can switch between FAISS and pgvector by commenting/uncommenting the relevant lines.
+        # self.rag_handler = FaissRAGHandler()
+        self.rag_handler = PgVectorRAGHandler()
         pass
 
     

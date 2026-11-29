@@ -1,6 +1,7 @@
 import os
 
 import psycopg
+from pgvector import Vector
 from langchain_openai import OpenAIEmbeddings
 from pgvector.psycopg import register_vector
 
@@ -12,6 +13,8 @@ TABLE_NAME = "recipe_embeddings"
 CORPUS_SCHEMA_VERSION = 2
 VECTOR_DIMENSIONS = 1536
 
+import dotenv
+dotenv.load_dotenv(override=True)  # Load environment variables from .env file
 
 class PgVectorRAGHandler:
     """Recipe retriever using PostgreSQL metadata filters and pgvector ranking.
@@ -27,7 +30,7 @@ class PgVectorRAGHandler:
     ) -> None:
         # Reuse the app's PostgreSQL setting so this optional retriever shares its
         # database configuration with checkpoint storage.
-        self.connection_string = connection_string or os.getenv("LANGGRAPH_POSTGRES_URI")
+        self.connection_string = connection_string or  os.environ.get("LANGGRAPH_POSTGRES_URI")
         if not self.connection_string:
             raise RuntimeError(
                 "LANGGRAPH_POSTGRES_URI must be set to use the pgvector recipe retriever."
@@ -141,9 +144,10 @@ class PgVectorRAGHandler:
                 FROM {TABLE_SCHEMA}.{TABLE_NAME}
                 """
             ).fetchall()
+
         existing = {row[0]: row[1:] for row in rows}
 
-        print(f"\n existing in pgVector is : {existing}")
+        print(f"\n existing in pgVector is : {len(existing)}")
 
         changed = [
             recipe for recipe in recipes
@@ -181,7 +185,7 @@ class PgVectorRAGHandler:
                                 recipe["metadata"].get("dietary_preferences", []),
                                 recipe["metadata"].get("occasion_tags", []),
                                 recipe["content"],
-                                vector,
+                                Vector(vector),
                                 CORPUS_SCHEMA_VERSION,
                             )
                             for recipe, vector in zip(changed, vectors, strict=True)
@@ -248,15 +252,16 @@ class PgVectorRAGHandler:
             LIMIT 1
         """
 
+        print(f"\nPgvector query: {query}")
+        print(f"\nPgvector sql : {sql}")
+        # print(f"\nPgvector query_embedding vector : {Vector(query_embedding)}")
+        print(f"\nPgvector filter_parameters : {filter_parameters}")
+
         with self._connect() as connection:
             row = connection.execute(
                 sql,
-                [query_embedding, *filter_parameters],
+                [Vector(query_embedding), *filter_parameters],
             ).fetchone()
-
-        print(f"\nPgvector query: {query}")
-        print(f"\nPgvector sql : {sql}")
-        print(f"\nRow retrieved from pgvector: {row}")
 
         if row is None:
             return {"retrieved_data": None}
@@ -284,7 +289,6 @@ class PgVectorRAGHandler:
             "distance": float(distance),
         }
         retrieved = {"text": content, "metadata": metadata}
-        print(f"\nPgvector retrieved_data: {retrieved}")
         return {"retrieved_data": retrieved}
 
     @staticmethod
@@ -328,4 +332,15 @@ class PgVectorRAGHandler:
 
 if __name__ == "__main__":
     handler = PgVectorRAGHandler()
-    print(handler.retrieve_context("I want an Indian chicken and rice dinner"))
+    print(handler.retrieve_context("I want an Indian chicken and rice dinner",
+                                   UserRecipeIntent(
+                                       store_id=None,
+                                       recipe_name=None,
+                                       serving_size=None,
+                                       category=["produce", "pantry", "meat"],
+                                       cuisine="Indian",
+                                       user_ingredients=["chicken", "rice"],
+                                       meal_types=["dinner"],
+                                       allergens=[],
+                                       dietary_preferences=[],
+                                   )))

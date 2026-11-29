@@ -11,12 +11,15 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DATASET_PATH = PROJECT_ROOT / "tdapp" / "data" / "recipes_dataset.json"
+DATASET_PATH = PROJECT_ROOT / "data" / "recipes_dataset.json"
 DEFAULT_OUTPUT_PATH = PROJECT_ROOT / "evaluation" / "results" / "recipes_ragas.csv"
 
 load_dotenv(PROJECT_ROOT / ".env")
+# use either FAISS or pgvector for RAG; comment/uncomment the relevant lines below.
+# from tdapp.core.rag_handler_faiss import FaissRAGHandler as RAGHandler
+from tdapp.core.rag_handler_pgvector import PgVectorRAGHandler as RAGHandler
 
-from tdapp.core.rag_handler import RAGHandler
+from tdapp.core.state import UserRecipeIntent
 from tdapp.core.state import UserRecipeIntent
 
 
