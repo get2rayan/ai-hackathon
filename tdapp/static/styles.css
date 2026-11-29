@@ -236,6 +236,53 @@
     margin-top: 0.45rem;
   }
 
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .mic-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 40px;
+    border: 1px solid #c9dbce;
+    border-radius: 5px;
+    padding: 0.5rem 0.8rem;
+    background: #fff;
+    color: #2f6b4b;
+    cursor: pointer;
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+
+  .mic-button:hover:not(:disabled) {
+    background: #e4f0e7;
+    border-color: #75977e;
+  }
+
+  .mic-button:disabled {
+    cursor: wait;
+    opacity: 0.65;
+  }
+
+  .mic-button[hidden] {
+    display: none;
+  }
+
+  .mic-button.recording {
+    background: #b3261e;
+    border-color: #b3261e;
+    color: #fff;
+    animation: mic-pulse 1.2s ease-in-out infinite;
+  }
+
+  @keyframes mic-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.65; }
+  }
+
   #chat-status {
     color: #617267;
     font-size: 0.78rem;

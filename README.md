@@ -13,6 +13,17 @@ The Flask frontend and LangServe workflow API run as separate services. The brow
 
 The chat page stores up to 50 displayed messages in browser `localStorage`. A stable conversation ID is sent with each request so the workflow can restore state from PostgreSQL. Use **Clear chat** to remove the saved transcript and start a new conversation. Human-agent requests currently resume with a placeholder message that a representative will follow up; no live human-agent service is connected.
 
+## Speech to text
+
+On the home page, the **Speak** microphone button lets users talk instead of (or in addition to) typing when asking for recipe suggestions. Transcription is **real-time: text appears in the message box while you speak**, then is committed for review before sending; spoken input never bypasses the normal chat flow.
+
+Two engines, chosen automatically per browser:
+
+- **Real-time (preferred):** the browser's Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) streams interim and final results live, no server round-trip. Chrome/Edge; Safari's `webkitSpeechRecognition` where available.
+- **Fallback:** when Web Speech API is unavailable, the browser records audio with `MediaRecorder`, uploads it to the Flask endpoint `POST /api/transcribe`, and the Flask app forwards it to the **OpenAI transcription API**; the transcript is appended on stop. Requires `OPENAI_API_KEY`. The transcription model defaults to `whisper-1` and can be changed with `SPEECH_TO_TEXT_MODEL` (e.g. `gpt-4o-transcribe`). Audio clips are capped at 25 MB, matching the OpenAI upload limit.
+
+Requires HTTPS or localhost for microphone access and a browser that supports `SpeechRecognition` or `MediaRecorder` (the button hides itself otherwise). Implementation: `tdapp/speech.py`, wired up in `tdapp/__init__.py`, UI in `tdapp/templates/pages/home.html`.
+
 LangGraph checkpoints are stored in PostgreSQL. The browser keeps a stable conversation ID, which is used as the checkpoint `thread_id`, so checkpointed workflow state can be restored across requests and application restarts. The checkpoint tables are created automatically the first time the app connects.
 
 `RAGHandler` uses OpenAI `text-embedding-3-small` embeddings over `tdapp/data/recipes_dataset.json`. If `faiss_index/index.faiss` is missing, the index is built from the recipe data and saved locally. This requires a working OpenAI API key.

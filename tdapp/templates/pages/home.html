@@ -15,13 +15,24 @@
       <p class="chat-empty" id="chat-empty">What would you like to cook today?</p>
     </div>
 
-    <form class="chat-composer" id="chat-form" data-api-url="{{ langserve_url }}/api/workflow/stream" method="post">
+    <form class="chat-composer" id="chat-form"
+          data-api-url="{{ langserve_url }}/api/workflow/stream"
+          data-transcribe-url="{{ url_for('speech.transcribe') }}" method="post">
       <label class="sr-only" for="userPrompt">Your message</label>
       <textarea id="userPrompt" name="prompt" rows="2" maxlength="2000"
-                placeholder="Ask for a recipe or ingredient idea..." required></textarea>
+                placeholder="Ask for a recipe or ingredient idea... (or speak with the microphone)" required></textarea>
       <div class="composer-footer">
         <span id="chat-status" role="status" aria-live="polite"></span>
-        <button type="submit" id="send-message">Send <span aria-hidden="true">&#8594;</span></button>
+        <div class="composer-actions">
+          <button type="button" id="mic-button" class="mic-button" aria-pressed="false"
+                  aria-label="Speak your request" title="Speak your request">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+              <path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/>
+            </svg>
+            <span class="mic-label">Speak</span>
+          </button>
+          <button type="submit" id="send-message">Send <span aria-hidden="true">&#8594;</span></button>
+        </div>
       </div>
     </form>
   </section>
@@ -35,6 +46,7 @@
       const form = document.getElementById("chat-form");
       const input = document.getElementById("userPrompt");
       const sendButton = document.getElementById("send-message");
+      const micButton = document.getElementById("mic-button");
       const status = document.getElementById("chat-status");
       let messages = [];
       // Keep the displayed transcript and workflow checkpoint thread across page reloads.
@@ -75,6 +87,8 @@
 
       form.addEventListener("submit", async event => {
         event.preventDefault();
+        // Don't send while a voice recording or transcription is in progress.
+        if (recording || transcribing) return;
         const prompt = input.value.trim();
         if (!prompt) return;
 
@@ -163,6 +177,292 @@
           event.preventDefault();
           form.requestSubmit();
         }
+      });
+
+      // --- Speech-to-text: live transcription while speaking ---
+      const transcribeUrl = form.dataset.transcribeUrl || "/api/transcribe";
+      const micLabel = micButton.querySelector(".mic-label");
+      // SpeechRecognition / MediaRecorder require a secure context (HTTPS or localhost).
+      const isSecureContext = !!window.isSecureContext;
+      // Real-time engine: browser SpeechRecognition streams interim + final results as you speak.
+      const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const canUseRealtime = !!SpeechRecognitionImpl && isSecureContext;
+      // Fallback engine: record audio and transcribe server-side after stopping (OpenAI).
+      const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+      const canSpeak = canUseRealtime || (canRecord && isSecureContext);
+      let recording = false;
+      let transcribing = false;
+      let starting = false;
+
+      if (!canSpeak) {
+        micButton.hidden = true;
+      }
+
+      function setRecordingState(isRecording) {
+        recording = isRecording;
+        micButton.classList.toggle("recording", isRecording);
+        micButton.setAttribute("aria-pressed", String(isRecording));
+        if (micLabel) micLabel.textContent = isRecording ? "Stop" : "Speak";
+        micButton.setAttribute("aria-label", isRecording ? "Stop recording" : "Speak your request");
+        sendButton.disabled = isRecording || transcribing;
+      }
+
+      // ---------- Real-time mode (Web Speech API) ----------
+      let recognition = null;
+      let baseText = "";      // composer content before speaking started
+      let sessionFinals = ""; // finalized speech segments this session
+
+      function appendSegment(existing, addition) {
+        const left = (existing || "").trimEnd();
+        const right = (addition || "").trim();
+        if (!right) return left;
+        return left ? `${left} ${right}` : right;
+      }
+
+      function applyComposerText(text) {
+        input.value = text;
+        if (input.maxLength > 0 && input.value.length > input.maxLength) {
+          input.value = input.value.slice(0, input.maxLength);
+        }
+      }
+
+      // Rebuild composer live: typed text + finalized speech + current interim speech.
+      function renderLiveTranscript(interim) {
+        const spoken = appendSegment(sessionFinals, interim);
+        applyComposerText(appendSegment(baseText, spoken));
+      }
+
+      function startRealtime() {
+        if (recording || transcribing || starting) return;
+        starting = true;
+        baseText = input.value.trimEnd();
+        sessionFinals = "";
+
+        recognition = new SpeechRecognitionImpl();
+        recognition.continuous = true;      // keep listening across pauses
+        recognition.interimResults = true;  // emit partial results while speaking
+        recognition.maxAlternatives = 1;
+        recognition.lang = (navigator.language || "en-US");
+
+        recognition.onresult = event => {
+          // event.results holds the full list so far; rebuild to stay order-safe and idempotent.
+          const results = event.results || [];
+          let finals = "";
+          let interim = "";
+          for (let i = 0; i < results.length; i++) {
+            const result = results[i];
+            const transcript = (result[0] && result[0].transcript) || "";
+            if (result.isFinal) finals = appendSegment(finals, transcript);
+            else interim = appendSegment(interim, transcript);
+          }
+          sessionFinals = finals;
+          renderLiveTranscript(interim); // live update as you speak
+          status.textContent = interim.trim() ? "Listening…" : "Listening… tap Stop when you're done.";
+        };
+
+        recognition.onerror = event => {
+          const error = (event && event.error) || "unknown";
+          if (error === "not-allowed" || error === "service-not-allowed") {
+            status.textContent = "Microphone access was denied. You can still type your request.";
+          } else if (error === "no-speech") {
+            status.textContent = "No speech was detected. Please try again.";
+          } else if (error === "network") {
+            status.textContent = "Speech recognition needs a network connection. You can still type your request.";
+          } else if (error === "aborted") {
+            /* stopping; ignore */
+          } else {
+            status.textContent = `Speech recognition error: ${error}. You can still type your request.`;
+          }
+        };
+
+        recognition.onend = () => {
+          // Finalize: keep only confirmed speech, drop any dangling interim text.
+          starting = false;
+          setRecordingState(false);
+          recognition = null;
+          if (discardRealtime) {
+            discardRealtime = false;
+            applyComposerText(baseText);
+          } else {
+            applyComposerText(appendSegment(baseText, sessionFinals));
+            if (sessionFinals) status.textContent = "Transcript added. Review it and press Send.";
+          }
+          input.focus();
+        };
+
+        try {
+          recognition.start();
+          starting = false;
+          setRecordingState(true);
+          status.textContent = "Listening… speak now, tap Stop when you're done.";
+        } catch (error) {
+          starting = false;
+          recognition = null;
+          status.textContent = "Could not start speech recognition. You can still type your request.";
+        }
+      }
+
+      function stopRealtime() {
+        if (!recognition) { setRecordingState(false); return; }
+        try { recognition.stop(); } catch (error) { /* already stopped */ }
+      }
+
+      // ---------- Fallback mode (MediaRecorder + server transcription) ----------
+      let mediaRecorder = null;
+      let mediaStream = null;
+      let recordedChunks = [];
+      let discardOnStop = false;
+      let discardTranscript = false;
+      let discardRealtime = false;
+
+      // Map a MediaRecorder MIME type to a file extension the transcription API accepts.
+      function audioExtension(mimeType) {
+        const base = (mimeType || "").split(";")[0].trim().toLowerCase();
+        return {
+          "audio/webm": "webm",
+          "audio/ogg": "ogg",
+          "audio/mp4": "mp4",
+          "audio/mpeg": "mp3",
+          "audio/wav": "wav",
+          "audio/flac": "flac",
+          "audio/x-m4a": "m4a"
+        }[base] || "webm";
+      }
+
+      function preferredRecorderMimeType() {
+        if (typeof MediaRecorder.isTypeSupported !== "function") return "";
+        const candidates = [
+          "audio/webm;codecs=opus",
+          "audio/webm",
+          "audio/ogg;codecs=opus",
+          "audio/ogg",
+          "audio/mp4"
+        ];
+        return candidates.find(type => MediaRecorder.isTypeSupported(type)) || "";
+      }
+
+      async function startServerRecording() {
+        if (recording || transcribing || starting) return;
+        starting = true;
+        micButton.disabled = true;
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (error) {
+          starting = false;
+          micButton.disabled = false;
+          status.textContent = "Microphone access was denied. You can still type your request.";
+          return;
+        }
+        starting = false;
+        micButton.disabled = false;
+
+        recordedChunks = [];
+        const mimeType = preferredRecorderMimeType();
+        try {
+          mediaRecorder = new MediaRecorder(mediaStream, mimeType ? { mimeType } : undefined);
+        } catch (error) {
+          mediaStream.getTracks().forEach(track => track.stop());
+          mediaStream = null;
+          status.textContent = "Recording is not supported in this browser. You can still type your request.";
+          return;
+        }
+
+        mediaRecorder.addEventListener("dataavailable", event => {
+          if (event.data && event.data.size > 0) recordedChunks.push(event.data);
+        });
+        mediaRecorder.addEventListener("stop", () => {
+          const recordedType = mediaRecorder.mimeType || mimeType || "audio/webm";
+          const blob = new Blob(recordedChunks, { type: recordedType });
+          recordedChunks = [];
+          if (mediaStream) {
+            mediaStream.getTracks().forEach(track => track.stop());
+            mediaStream = null;
+          }
+          if (discardOnStop) { discardOnStop = false; return; }
+          transcribeAudio(blob, recordedType);
+        });
+
+        try {
+          mediaRecorder.start();
+        } catch (error) {
+          if (mediaStream) { mediaStream.getTracks().forEach(track => track.stop()); mediaStream = null; }
+          micButton.disabled = false;
+          status.textContent = "Recording could not be started. You can still type your request.";
+          return;
+        }
+        setRecordingState(true);
+        status.textContent = "Listening… tap Stop when you're done.";
+      }
+
+      function stopServerRecording() {
+        if (!recording || !mediaRecorder) return;
+        setRecordingState(false);
+        try { mediaRecorder.stop(); } catch (error) { /* already stopped */ }
+      }
+
+      async function transcribeAudio(blob, recordedType) {
+        if (!blob || blob.size === 0) {
+          status.textContent = "No audio was recorded. Please try again.";
+          return;
+        }
+        transcribing = true;
+        micButton.disabled = true;
+        sendButton.disabled = true;
+        status.textContent = "Transcribing…";
+        try {
+          const formData = new FormData();
+          formData.append("audio", blob, `recording.${audioExtension(recordedType)}`);
+          const response = await fetch(transcribeUrl, { method: "POST", body: formData });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok) throw new Error(result.error || "Transcription failed.");
+          if (discardTranscript) return;
+          const transcript = (result.text || "").trim();
+          if (!transcript) {
+            status.textContent = "No speech was detected. Please try again.";
+          } else {
+            // Append the transcript so spoken input can be combined with typed text.
+            const existing = input.value.trimEnd();
+            applyComposerText(existing ? `${existing} ${transcript}` : transcript);
+            status.textContent = "Transcript added. Review it and press Send.";
+            input.focus();
+          }
+        } catch (error) {
+          status.textContent = error.message || "Transcription failed. Please try again.";
+        } finally {
+          transcribing = false;
+          micButton.disabled = false;
+          sendButton.disabled = false;
+          discardTranscript = false;
+        }
+      }
+
+      function cancelServerRecording() {
+        if (!recording || !mediaRecorder) return;
+        discardOnStop = true;
+        stopServerRecording();
+      }
+
+      // ---------- Unified controls ----------
+      function cancelRealtime() {
+        discardRealtime = true;
+        if (!recognition) { setRecordingState(false); return; }
+        try { recognition.abort(); } catch (error) { /* already stopped */ }
+      }
+
+      function startVoice() { canUseRealtime ? startRealtime() : startServerRecording(); }
+      function stopVoice() { canUseRealtime ? stopRealtime() : stopServerRecording(); }
+      function cancelVoice() { canUseRealtime ? cancelRealtime() : cancelServerRecording(); }
+
+      micButton.addEventListener("click", () => {
+        if (recording) stopVoice();
+        else startVoice();
+      });
+
+      // Do not leave the microphone running or append speech when starting a new conversation.
+      document.getElementById("clear-chat").addEventListener("click", () => {
+        if (recording) cancelVoice();
+        if (transcribing) discardTranscript = true;
+        status.textContent = "";
       });
 
       document.getElementById("clear-chat").addEventListener("click", () => {
