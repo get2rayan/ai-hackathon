@@ -48,7 +48,7 @@ class store_products:
                 return [pdt['product'] for pdt in mjr_pdts[:self.limit_count]]
         except Exception as e:
             logging.error(f"Exception in get_items_list : {e}")
-            return str(e)
+            return []
     
 
 if __name__ == "__main__":

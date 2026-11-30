@@ -1,3 +1,6 @@
+from collections.abc import Callable
+from typing import Any
+
 from langchain_core.messages import AIMessage
 from langgraph.graph import MessagesState
 from langgraph.types import Command
@@ -6,7 +9,12 @@ from tdapp.core.state import WorkflowState
 from tdapp.core.workflow import Workflow, get_postgres_checkpointer
 
 
-async def invoke_workflow_turn(workflow_state: WorkflowState, config: dict, stream_callback) -> dict:
+async def invoke_workflow_turn(
+    workflow_state: WorkflowState,
+    config: dict,
+    stream_callback,
+    human_agent_response: str | Callable[[Any], str] = "A human agent will follow up with you shortly.",
+) -> dict:
     """Invoke one workflow turn, resuming human-agent interrupts as before."""
     try:
         checkpointer = await get_postgres_checkpointer()
@@ -25,13 +33,16 @@ async def invoke_workflow_turn(workflow_state: WorkflowState, config: dict, stre
 
         result = await workflow.ainvoke(workflow_state, config=config)
 
-        # Resume graph interrupts with the existing placeholder human-agent response.
+        # Resume graph interrupts with a human-agent response, or the existing placeholder.
         while True:
             snapshot = await workflow.aget_state(config)
             if not snapshot.next:
                 break
+            resume_value = human_agent_response
+            if callable(resume_value):
+                resume_value = resume_value(snapshot)
             result = await workflow.ainvoke(
-                Command(resume="A human agent will follow up with you shortly."),
+                Command(resume=resume_value),
                 config=config,
             )
 
@@ -44,26 +55,35 @@ async def invoke_workflow_turn(workflow_state: WorkflowState, config: dict, stre
             await workflow.aupdate_state(config, {"messages_state": MessagesState(messages=messages)})
         return result
     finally:
-        stream_callback(None)
+        if stream_callback is not None:
+            stream_callback(None)
 
 
 def format_workflow_reply(result: dict) -> str:
     """Convert workflow output into readable assistant reply text."""
+    messages = result.get("messages_state", {}).get("messages", [])
+
+    # Human-agent output must not be hidden by stale recipe state.
+    for message in reversed(messages):
+        if (
+            isinstance(message, AIMessage)
+            and isinstance(message.response_metadata, dict)
+            and message.response_metadata.get("sender") == "human_agent"
+        ):
+            return str(message.content)
+
     recipe_context = result.get("recipe_context")
-    if result.get("routing_category") == "recipe_lookup":
+    if result.get("routing_category") == "recipe_lookup" and not result.get("is_human_agent_needed"):
         if isinstance(recipe_context, str):
             return recipe_context
         recipes = getattr(recipe_context, "recipes", []) if recipe_context else []
         if recipes:
             return "\n\n".join(_format_recipe(recipe) for recipe in recipes)
 
-    messages = result.get("messages_state", {}).get("messages", [])
     for message in reversed(messages):
         if isinstance(message, AIMessage):
             return str(message.content)
 
-    if result.get("is_human_agent_needed"):
-        return "Your request for a human representative has been received."
     return "I couldn't find a response for that message. Please try again."
 
 

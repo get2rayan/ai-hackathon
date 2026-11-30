@@ -106,19 +106,26 @@ class PromptHandler():
             )
 
             answers_dict = {answer.name: answer for answer in decision.answers}
-            
-            if getattr(answers_dict["routing_category"], "type", None) != "refusal":
-                intent = {
-                    "routing_category": answers_dict["routing_category"].choice,
-                    "is_human_agent_needed": answers_dict["is_human_agent_needed"].probability > CONFIDENCE_THRESHOLD,
-                    "emotional_level": answers_dict["emotional_level"].choice or "Neutral",
-                }
-            else:
-                intent = {
-                    "routing_category": "out_of_scope",
-                    "is_human_agent_needed": answers_dict["is_human_agent_needed"].probability > CONFIDENCE_THRESHOLD,
-                    "emotional_level": answers_dict["emotional_level"].choice or "Neutral",
-                }
+
+            routing_answer = answers_dict.get("routing_category")
+            routing_choice = getattr(routing_answer, "choice", None)
+            routing_category = (
+                routing_choice
+                if routing_choice in {"recipe_lookup", "culinary_assistance", "out_of_scope"}
+                else "out_of_scope"
+            )
+
+            human_agent_answer = answers_dict.get("is_human_agent_needed")
+            human_agent_probability = getattr(human_agent_answer, "probability", 0.0) or 0.0
+
+            emotional_answer = answers_dict.get("emotional_level")
+            emotional_level = getattr(emotional_answer, "choice", None) or "Neutral"
+
+            intent = {
+                "routing_category": routing_category,
+                "is_human_agent_needed": human_agent_probability > CONFIDENCE_THRESHOLD,
+                "emotional_level": emotional_level,
+            }
             generation.update(output=intent)
 
         print(f"\nDecision: {decision.answers} for user message: '{user_message}'")
@@ -146,7 +153,7 @@ class PromptHandler():
         ]
         print(f"\nUser messages: {user_messages}")
 
-        match state['routing_category']:
+        match state.get('routing_category'):
             case "recipe_lookup":
                 response = self.extractUserRecipeIntentFromMessages(user_messages)
                 state['userRecipeIntent'] = response
@@ -172,6 +179,16 @@ class PromptHandler():
                     instruction, [user_messages[-1]]
                 )
                 # Append the assistant message to the messages
+                state['messages_state']['messages'] = [*state['messages_state']['messages'], AIMessage(content=response.content)]
+            case _:
+                # Unknown routing must not fall through with an unbound response.
+                state['routing_category'] = "out_of_scope"
+                instruction = "You are a helpful recipe assistant. Politely decline requests unrelated \
+                        to recipes and briefly say you can help with recipe suggestions."
+                latest_user_message = user_messages[-1] if user_messages else HumanMessage(content="")
+                response = self.generateSimpleChatResponse(
+                    instruction, [latest_user_message]
+                )
                 state['messages_state']['messages'] = [*state['messages_state']['messages'], AIMessage(content=response.content)]
 
         print(f"\nAssistant response: {response}")

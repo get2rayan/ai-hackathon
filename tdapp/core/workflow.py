@@ -2,12 +2,11 @@ import asyncio
 import os
 from uuid import uuid4
 
-from langchain_core.messages import BaseMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from langchain_openai import OpenAIEmbeddings
 from langgraph.graph import START, MessagesState, StateGraph, END
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
-from langgraph.types import Command
 from tdapp.core.recipe_handler import RecipeHandler
 from tdapp.core.state import UserRecipeIntent
 
@@ -81,19 +80,22 @@ class Workflow():
     def check_user_intent(self, state: WorkflowState) -> dict:
         # Placeholder for checking user intent in the state
         user_intent = self.prompt_handler.GetUserIntent(state['messages_state']['messages'])
-        state['routing_category'] = user_intent['routing_category']
+        state['routing_category'] = user_intent.get('routing_category', 'out_of_scope')
         # state['emotional_level'] = user_intent['emotional_level']
-        state['is_human_agent_needed'] = user_intent['is_human_agent_needed']
+        state['is_human_agent_needed'] = bool(user_intent.get('is_human_agent_needed', False))
+        # Recipe output is per-turn; do not let stale checkpointed recipe state leak.
+        state['recipe_context'] = None
+        state['recipe_items'] = []
         return state
 
 
     def route_user_intent(self, state: WorkflowState) -> str:
-        if state['is_human_agent_needed']:
+        if state.get('is_human_agent_needed'):
             return "handle_human_agent"
         else:
             return "handle_user_message"
     
-    
+
     def handle_human_agent(self, state: WorkflowState) -> dict:
         # Placeholder for handling human agent requests
         human_agent_state = self.prompt_handler.handle_human_agent(state['messages_state']['messages'])
@@ -101,6 +103,8 @@ class Workflow():
         state['messages_state'] = human_agent_state
         # unset flag for human agent
         state["is_human_agent_needed"] = False
+        state["recipe_context"] = None
+        state["recipe_items"] = []
         print(f"\nMessage State after handling human agent request: {state['messages_state']['messages']}")
         return state
 
@@ -112,12 +116,12 @@ class Workflow():
 
     
     def route_recipe_intent(self, state: WorkflowState) -> str:
-        return "get_promo_items" if state['routing_category'] == "recipe_lookup" else END
+        return "get_promo_items" if state.get('routing_category') == "recipe_lookup" else END
 
     
     def get_promo_items(self, state: WorkflowState) -> dict:
         # Placeholder for generating recipe items based on user intent
-        recipe_items = self.recipe_handler.get_promo_items(state['userRecipeIntent'])
+        recipe_items = self.recipe_handler.get_promo_items(state.get('userRecipeIntent'))
         state['recipe_items'] = recipe_items
         # print(f"\nState after generating recipe items: {state}")
         return state
@@ -171,27 +175,13 @@ async def _run_chat_workflow():
     # default_user_prompt:str = "I am at Store 21 and I want to make biryani. I have chicken and rice."
     # default_user_prompt:str = "I want to make biryani. I have chicken and rice."
     default_user_prompt:str = "I want to get to a representative. I am not happy."
-    checkpointer = await get_postgres_checkpointer()
-    chat_workflow = Workflow(checkpointer=checkpointer).create_workflow_graph()
-    
-    # display graph
-    # display(Image(chat_workflow.get_graph().draw_mermaid_png()))
 
-    history: list[BaseMessage] = []
-
-    initial_state= WorkflowState()
-    initial_state["messages_state"]={
-            "messages": [HumanMessage(content=default_user_prompt)]
-        }
-
-    # # result = asyncio.run(chat_workflow.ainvoke(initial_state))
-    # print(result)
+    # Use the same turn-execution path as LangServe.
+    from tdapp.core.workflow_service import format_workflow_reply, invoke_workflow_turn
 
     print("\nRunning chat workflow...\n")
-    current_state = initial_state
-    
     config = {"configurable": {"thread_id": str(uuid4())}}
-        
+
     while True:
         try:
             user_input = input("\nYou: ").strip()
@@ -201,28 +191,23 @@ async def _run_chat_workflow():
 
         if not user_input:
             user_input = default_user_prompt
-        
-        current_state['messages_state']['messages'] = [*history, HumanMessage(content=user_input)]
 
-        result = await chat_workflow.ainvoke(current_state, config=config)
+        workflow_state = WorkflowState()
+        workflow_state["messages_state"] = MessagesState(
+            messages=[HumanMessage(content=user_input)]
+        )
 
-        # If the graph was interrupted waiting for a human agent, resume it
-        # with the agent's response once it is available.
-        while True:
-            snapshot = await chat_workflow.aget_state(config)
-            print(f"\nCurrent workflow state: {snapshot}")
-            print(f"\nNext nodes: {snapshot.next}")
-            if snapshot.next:  # graph is paused at an interrupted node
-                agent_response = input("\nHuman agent: ").strip()
-                if not agent_response:
-                    agent_response = "A human agent will follow up with you shortly."
-                result = await chat_workflow.ainvoke(
-                    Command(resume=agent_response), config=config
-                )
-            else:
-                break
+        def ask_human_agent(_snapshot):
+            agent_response = input("\nHuman agent: ").strip()
+            return agent_response or "A human agent will follow up with you shortly."
 
-        history = result['messages_state']['messages']
+        result = await invoke_workflow_turn(
+            workflow_state,
+            config=config,
+            stream_callback=lambda _event: None,
+            human_agent_response=ask_human_agent,
+        )
+        print(f"\nAssistant: {format_workflow_reply(result)}")
 
 
 

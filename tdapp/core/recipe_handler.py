@@ -55,12 +55,12 @@ class RecipeHandler:
         return self.rag_handler.retrieve_context(query, user_recipe_intent)
     
 
-    def get_promo_items(self, userRecipeIntent: UserRecipeIntent)->list:
+    def get_promo_items(self, userRecipeIntent: UserRecipeIntent | None)->list:
             """
             Retrieve recipe items based on the user's intent.
 
             Args:
-                userRecipeIntent (UserRecipeIntent): The user's recipe intent.
+                userRecipeIntent (UserRecipeIntent | None): The user's recipe intent.
 
             Returns:
                 list: A list of recipe items.
@@ -81,6 +81,10 @@ class RecipeHandler:
                 category=category,
                 user_ingredients=user_ingredients
             )
+
+            # Store-products errors must not be mixed into ingredient lists.
+            if not isinstance(items_list, list):
+                return []
 
             return items_list
 
@@ -107,7 +111,7 @@ class RecipeHandler:
             If no relevant recipe is available, return None. If metadata is provided, use the `id` property \
             as a bracket tag for citation. (e.g. [1] or [2])."
 
-        userRecipeIntent: UserRecipeIntent = state.get('userRecipeIntent')
+        userRecipeIntent: UserRecipeIntent | None = state.get('userRecipeIntent')
 
         def retrieve_recipe_context_tool(query: str) -> dict:
             """Retrieve recipes using the current user's metadata preferences."""
@@ -122,7 +126,9 @@ class RecipeHandler:
         available_ingredients = list(
             (userRecipeIntent.user_ingredients or []) if userRecipeIntent else []
         )
-        available_ingredients.extend(state.get('recipe_items') or [])
+        recipe_items = state.get('recipe_items') or []
+        if isinstance(recipe_items, list):
+            available_ingredients.extend(recipe_items)
         available_ingredients = list(dict.fromkeys(available_ingredients))
         recipe_ingredients = ', '.join(available_ingredients)
         latest_user_request = next(
