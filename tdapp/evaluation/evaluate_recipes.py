@@ -20,7 +20,6 @@ load_dotenv(PROJECT_ROOT / ".env")
 from tdapp.core.rag_handler_pgvector import PgVectorRAGHandler as RAGHandler
 
 from tdapp.core.state import UserRecipeIntent
-from tdapp.core.state import UserRecipeIntent
 
 
 DIETARY_PREFERENCES = {

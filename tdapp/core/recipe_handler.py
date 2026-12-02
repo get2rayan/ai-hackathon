@@ -1,13 +1,22 @@
-from agents import Agent, AgentOutputSchema, Runner, function_tool, trace
+from agents import Agent, AgentOutputSchema, ModelSettings, Runner, function_tool, trace
 from langchain_core.messages import HumanMessage
 import sys, os, dotenv
 import mlflow
 dotenv.load_dotenv(override=True)
 from pathlib import Path
+from tavily import TavilyClient
+
 from tdapp.core.state import RecipeContext, UserRecipeIntent
 # Keep the workflow on FAISS; the pgvector retriever remains an optional alternative.
 from tdapp.core.rag_handler_faiss import FaissRAGHandler
 from tdapp.core.rag_handler_pgvector import PgVectorRAGHandler
+def _only_best_recipe(result):
+    """Enforce single-recipe output: keep at most the first (agent-ordered best) recipe."""
+    if isinstance(result, RecipeContext) and len(result.recipes) > 1:
+        return result.model_copy(update={"recipes": result.recipes[:1]})
+    return result
+
+
 try:
     from .state import WorkflowState
 except ImportError:
@@ -31,12 +40,19 @@ class RecipeHandler:
     def __init__(self, stream_callback=None) -> None:
         self.stream_callback = stream_callback
         self.model = os.getenv("DEPLOYMENT_NAME")
-        # Initialize the RAG handler; you can switch between FAISS and pgvector by commenting/uncommenting the relevant lines.
-        # self.rag_handler = FaissRAGHandler()
-        self.rag_handler = PgVectorRAGHandler()
-        pass
+        # RAG handler is created lazily on first retrieval so the recipe dataset is
+        # only loaded for `recipe_lookup` turns, not for every user prompt.
+        # Switch between FAISS and pgvector in `_get_rag_handler`.
+        self.rag_handler = None
 
-    
+
+    def _get_rag_handler(self):
+        if self.rag_handler is None:
+            # self.rag_handler = FaissRAGHandler()
+            self.rag_handler = PgVectorRAGHandler()
+        return self.rag_handler
+
+
     def retrieve_recipe_context(
         self,
         query: str,
@@ -52,7 +68,7 @@ class RecipeHandler:
             dict: Retrieved context from the RAG handler.
         """
         print(f"\nTOOL CALL: Retrieving recipe context for query: {query}")
-        return self.rag_handler.retrieve_context(query, user_recipe_intent)
+        return self._get_rag_handler().retrieve_context(query, user_recipe_intent)
     
 
     def get_promo_items(self, userRecipeIntent: UserRecipeIntent | None)->list:
@@ -98,17 +114,24 @@ class RecipeHandler:
         Returns:
             RecipeContext: Generated to be added to the workflow state.
         """
-        # Todo: 
-        # Extract user intent from the workflow state
-        # pass the user intent to LLM to pull relevant recipes prioritized by recipe name, cuisine, ingredients
-        # Parallelly, fetch relevant recipe from the web
-        # Pass the combined recipe data to the next step in the workflow for evaluation
-        # return item_message
-        
-        
-        system_instruction = "You are a helpful recipe assistant. Use the tool retrieve_recipe_context \
-            to get the context of relevant matching recipe. Base your recipe generation only on the retrieved context. \
-            If no relevant recipe is available, return None. If metadata is provided, use the `id` property \
+        system_instruction = "You are a helpful recipe assistant. You have two tools: \
+            retrieve_recipe_context_tool (semantic search over a curated recipe database) and \
+            web_search_recipe_tool (search the public web for recipes). \
+            Call BOTH tools, in parallel, before answering. Base your recipe generation only on retrieved context and web results. \
+            After both tool results arrive, you have at most two candidate recipes: one from retrieve_recipe_context_tool \
+            (channel='rag') and one best match built from web_search_recipe_tool (channel='web'). \
+            Compare the two candidates and SELECT THE SINGLE BEST recipe to return. A candidate is better if it: \
+            fully satisfies the user's requirements (recipe name, cuisine, meal type, serving size, uses available ingredients, \
+            excludes allergens, meets dietary preferences); has complete, coherent ingredients and instructions; \
+            has reasonable prep time; has sensible nutrition info when available; has a strong source match \
+            (for 'rag', a smaller `distance` is a closer semantic match; for 'web', a reputable recipe source); \
+            and has no missing required fields. Return the chosen candidate as-is; do NOT blend or merge fields from both sources. \
+            Prefer retrieve_recipe_context_tool when both candidates are equally good; use web_search_recipe_tool \
+            when the semantic match is weak or missing. \
+            Return EXACTLY ONE recipe in `recipes`, tagged channel='rag' or channel='web' accordingly. \
+            Tag recipes sourced from retrieve_recipe_context_tool with channel='rag'; \
+            tag recipes sourced from web_search_recipe_tool with channel='web' and set citation to the source URL. \
+            If no relevant recipe is available, return recipes=[]. If metadata is provided, use the `id` property \
             as a bracket tag for citation. (e.g. [1] or [2])."
 
         userRecipeIntent: UserRecipeIntent | None = state.get('userRecipeIntent')
@@ -116,6 +139,36 @@ class RecipeHandler:
         def retrieve_recipe_context_tool(query: str) -> dict:
             """Retrieve recipes using the current user's metadata preferences."""
             return self.retrieve_recipe_context(query, userRecipeIntent)
+
+        def web_search_recipe_tool(query: str) -> list[dict]:
+            """Search the public web for recipes matching the query. Returns title, url, and snippet for each result."""
+            print(f"\nTOOL CALL: Searching the web for recipes matching: {query}")
+            api_key = os.getenv("TAVILY_API_KEY")
+            if not api_key:
+                print("TAVILY_API_KEY not set; skipping web search.")
+                return []
+            try:
+                client = TavilyClient(api_key=api_key)
+                response = client.search(
+                    query=query,
+                    search_depth="basic",
+                    max_results=5,
+                    include_answer=False,
+                    include_raw_content=False,
+                    timeout=15,
+                )
+                return [
+                    {
+                        "title": result.get("title"),
+                        "url": result.get("url"),
+                        "snippet": result.get("content"),
+                    }
+                    for result in response.get("results", [])
+                ]
+            except Exception as exc:
+                # Web search is additive; never let it break semantic-only retrieval.
+                print(f"Web search failed; continuing without web results: {exc}")
+                return []
 
         recipe_name = userRecipeIntent.recipe_name if userRecipeIntent else None
         cuisine = userRecipeIntent.cuisine if userRecipeIntent else None
@@ -184,7 +237,8 @@ class RecipeHandler:
             name="recipe_agent",
             instructions=system_instruction,
             model=self.model,
-            tools=[function_tool(retrieve_recipe_context_tool)],
+            tools=[function_tool(retrieve_recipe_context_tool), function_tool(web_search_recipe_tool)],
+            model_settings=ModelSettings(parallel_tool_calls=True),
             output_type=AgentOutputSchema(
                 RecipeContext,
                 strict_json_schema=True,
@@ -202,14 +256,14 @@ class RecipeHandler:
                 data = event.data
                 if getattr(data, "type", None) == "response.output_text.delta":
                     self.stream_callback(data.delta)
-            return recipe_response.final_output
+            return _only_best_recipe(recipe_response.final_output)
 
         recipe_response = await Runner.run(
             starting_agent=recipe_agent,
             input=user_prompt_message,
         )
-                
-        return recipe_response.final_output
+
+        return _only_best_recipe(recipe_response.final_output)
     
 
 

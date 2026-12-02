@@ -8,7 +8,7 @@ The Flask frontend and LangServe workflow API run as separate services. The brow
 
 1. `PromptHandler` identifies whether the request is recipe-related or asks for human-agent assistance, and extracts structured recipe intent using the `UserRecipeIntent` schema.
 2. `RecipeHandler` requests store products through `store_products`. Product lookup uses MySQL filters for store and department; user-provided ingredients are prioritized and the combined list is capped at 10 items.
-3. For recipe requests, the agent builds a recipe query from the extracted intent and available ingredients, then can retrieve relevant context from the FAISS index. The current RAG lookup returns one matching recipe document.
+3. For recipe requests, the agent builds a recipe query from the extracted intent and available ingredients, then calls **both** sources **in parallel** (`ModelSettings(parallel_tool_calls=True)`): `retrieve_recipe_context_tool` (semantic **pgvector** search over the recipe corpus, returning one matching recipe) and `web_search_recipe_tool` (**Tavily** web search returning up to 5 `{title, url, snippet}` results; requires `TAVILY_API_KEY`, optional). The agent compares the at-most-two candidates and selects **the single best recipe** to return, tagging it `channel='rag'` (curated corpus) or `channel='web'` (web source, `citation`=source URL); it returns `recipes=[]` when neither source has a relevant match. Output is capped to exactly one recipe in `RecipeContext`. Web search is **additive**: a missing key or any Tavily error falls back to semantic-only results.
 4. The API formats the workflow result and returns it to the browser.
 
 The chat page stores up to 50 displayed messages in browser `localStorage`. A stable conversation ID is sent with each request so the workflow can restore state from PostgreSQL. Use **Clear chat** to remove the saved transcript and start a new conversation. Human-agent requests currently resume with a placeholder message that a representative will follow up; no live human-agent service is connected.
@@ -26,9 +26,9 @@ Requires HTTPS or localhost for microphone access and a browser that supports `S
 
 LangGraph checkpoints are stored in PostgreSQL. The browser keeps a stable conversation ID, which is used as the checkpoint `thread_id`, so checkpointed workflow state can be restored across requests and application restarts. The checkpoint tables are created automatically the first time the app connects.
 
-`RAGHandler` uses OpenAI `text-embedding-3-small` embeddings over `tdapp/data/recipes_dataset.json`. If `faiss_index/index.faiss` is missing, the index is built from the recipe data and saved locally. This requires a working OpenAI API key.
+Semantic retrieval uses OpenAI `text-embedding-3-small` embeddings over `tdapp/data/recipes_dataset.json`. This requires a working OpenAI API key.
 
-For PostgreSQL-backed retrieval with SQL metadata filtering, `tdapp/core/rag_handler_pgvector.py` provides `PgVectorRAGHandler`. It uses `LANGGRAPH_POSTGRES_URI`, creates the `recipe.recipe_embeddings` table, and requires the PostgreSQL `vector` extension to be installed or permission to create it. The handler synchronizes changed recipes and retrieves by vector similarity after applying cuisine, meal type, recipe name, allergen exclusion, and dietary preference filters. It is an alternative implementation and is not wired into the workflow by default; switch the `RAGHandler` initialization in `RecipeHandler` to use it when ready.
+Recipe retrieval is **pgvector-backed**: `tdapp/core/rag_handler_pgvector.py` `PgVectorRAGHandler` (wired into `RecipeHandler._get_rag_handler`, lazily on first `recipe_lookup` turn). It uses `LANGGRAPH_POSTGRES_URI`, creates the `recipe.recipe_embeddings` table, and requires the PostgreSQL `vector` extension to be installed or permission to create it. The handler synchronizes changed recipes and retrieves by vector similarity after applying cuisine, meal type, recipe name, allergen exclusion, and dietary preference filters, returning the single closest match. `tdapp/core/rag_handler_faiss.py` `FaissRAGHandler` (local `faiss_index/`, rebuilt from `recipes_dataset.json`) is an optional alternative; switch the initialization in `RecipeHandler._get_rag_handler` to use it.
 
 ## Requirements
 
@@ -38,7 +38,8 @@ For PostgreSQL-backed retrieval with SQL metadata filtering, `tdapp/core/rag_han
 - An OpenRouter API key and base URL for chat-model requests
 - A `DEPLOYMENT_NAME` accepted by the configured model providers
 - MySQL and a database containing the `store_items` table for store-product lookups
-- PostgreSQL for persistent LangGraph checkpoints
+- PostgreSQL for persistent LangGraph checkpoints and pgvector recipe retrieval; the `vector` extension must be installed or creatable
+- Optional: a Tavily API key (`TAVILY_API_KEY`) for parallel web recipe search; without it, recipe selection uses semantic retrieval only. The `tavily-python` package is installed by `uv sync`.
 
 ## Setup
 
@@ -55,6 +56,8 @@ OPENAI_API_KEY=your-openai-api-key
 OPENROUTER_API_KEY=your-openrouter-api-key
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 DEPLOYMENT_NAME=your-model-name
+# Optional: Tavily API key for parallel web recipe search; without it, web search is skipped.
+TAVILY_API_KEY=your-tavily-api-key
 LANGFUSE_PUBLIC_KEY=your-langfuse-public-key
 LANGFUSE_SECRET_KEY=your-langfuse-secret-key
 LANGFUSE_BASE_URL=https://cloud.langfuse.com
@@ -139,7 +142,7 @@ The evaluation uses `OPENAI_API_KEY` for embeddings and `OPENROUTER_API_KEY`, `O
 - `tdapp/templates/pages/home.html`: browser chat UI and local transcript persistence
 - `tdapp/core/prompt_handler.py`: intent detection, structured extraction, and chat responses
 - `tdapp/core/workflow.py`: LangGraph orchestration, PostgreSQL checkpointer setup, and terminal chat loop
-- `tdapp/core/recipe_handler.py`: store-product lookup and structured recipe generation
+- `tdapp/core/recipe_handler.py`: store-product lookup, structured recipe generation, parallel Tavily web search, and single best-recipe selection
 - `tdapp/core/rag_handler_faiss.py`: FAISS index loading and recipe-context retrieval
 - `tdapp/core/rag_handler_pgvector.py`: postgres PgVector based recipe vector and recipe-context retrieval
 - `tdapp/evaluation/evaluate_recipes.py`: RAGAS evaluation runner for the recipe corpus
