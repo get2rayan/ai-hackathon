@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import MessagesState
 from langgraph.types import Command
 
@@ -62,9 +62,11 @@ async def invoke_workflow_turn(
 def format_workflow_reply(result: dict) -> str:
     """Convert workflow output into readable assistant reply text."""
     messages = result.get("messages_state", {}).get("messages", [])
+    current_turn_messages = _messages_after_latest_user(messages)
 
-    # Human-agent output must not be hidden by stale recipe state.
-    for message in reversed(messages):
+    # Human-agent output must not be hidden by stale recipe state, but a human-agent
+    # message saved from an earlier turn must not override this turn's reply.
+    for message in reversed(current_turn_messages):
         if (
             isinstance(message, AIMessage)
             and isinstance(message.response_metadata, dict)
@@ -80,11 +82,19 @@ def format_workflow_reply(result: dict) -> str:
         if recipes:
             return "\n\n".join(_format_recipe(recipe) for recipe in recipes)
 
-    for message in reversed(messages):
+    for message in reversed(current_turn_messages):
         if isinstance(message, AIMessage):
             return str(message.content)
 
     return "I couldn't find a response for that message. Please try again."
+
+
+def _messages_after_latest_user(messages: list) -> list:
+    """Return messages generated after the latest user message, or all messages if there is no user message."""
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return messages[index + 1:]
+    return messages
 
 
 def _format_recipe(recipe) -> str:

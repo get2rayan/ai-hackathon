@@ -109,6 +109,25 @@ def test_human_agent_message_found_scanning_reversed():
     assert format_workflow_reply(result) == "agent reply"
 
 
+def test_stale_human_agent_message_does_not_override_later_recipe_turn():
+    human = AIMessage(content="A human agent will follow up.", response_metadata={"sender": "human_agent"})
+    result = {
+        "routing_category": "recipe_lookup",
+        "is_human_agent_needed": False,
+        "recipe_context": RecipeContext(recipes=[make_recipe()]),
+        "messages_state": {
+            "messages": [
+                HumanMessage(content="talk to a human"),
+                human,
+                HumanMessage(content="I want tomato pasta"),
+            ]
+        },
+    }
+    text = format_workflow_reply(result)
+    assert text.startswith("Tomato Pasta")
+    assert "A human agent will follow up." not in text
+
+
 def test_recipe_lookup_with_string_context():
     result = {
         "routing_category": "recipe_lookup",
